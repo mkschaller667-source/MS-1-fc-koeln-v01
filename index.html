@@ -351,7 +351,7 @@
       }
     };
 
-    const DFB_DATACENTER_URL = 'https://datencenter.dfb.de/en/competitions/12/seasons/current/current_matchweek';
+    const DFB_DATACENTER_URL = 'https://datencenter.dfb.de/competitions/bundesliga/seasons/2026-2027';
     const DFB_SITE_URL = 'https://www.dfb.de/';
     let expandedMatchKey = null;
 
@@ -404,8 +404,6 @@
 
     function extractMatchEvents(apiMatch, fallbackHome, fallbackAway, fallbackHG, fallbackAG) {
       const goals = [];
-      const yellowCards = [];
-      const redCards = [];
 
       if (apiMatch && Array.isArray(apiMatch.goals)) {
         apiMatch.goals.forEach(g => {
@@ -436,14 +434,30 @@
         }
       }
 
-      return { goals, yellowCards, redCards };
+      return { goals };
+    }
+
+    function getOfficialMobileDfbReportUrl(matchObj) {
+      const mdNum = Number(matchObj?.md);
+      const roundLbl = String(matchObj?.roundLabel || '').toLowerCase();
+      if (store.leagueCode === 'bl2') {
+        return 'https://datencenter.dfb.de/competitions/2-bundesliga/seasons/2026-2027';
+      }
+      if (roundLbl || store.pokal?.rounds?.some(r => r.roundLabel === matchObj?.roundLabel)) {
+        return 'https://datencenter.dfb.de/datencenter/dfb-pokal/2026-27';
+      }
+      if (mdNum >= 1 && mdNum <= 34) {
+        return `https://datencenter.dfb.de/datencenter/bundesliga/2026-2027/${mdNum}`;
+      }
+      return 'https://datencenter.dfb.de/competitions/bundesliga/seasons/2026-2027';
     }
 
     function renderMatchDetailPanel(matchObj, apiMatch) {
       const ev = extractMatchEvents(apiMatch, matchObj.home, matchObj.away, matchObj.hG, matchObj.aG);
-      const renderList = (items, emptyText) => {
+      const reportUrl = getOfficialMobileDfbReportUrl(matchObj);
+      const renderGoals = (items) => {
         if (!items || items.length === 0) {
-          return `<div style="color:#6B7280;font-size:10px;padding:2px 0;">${emptyText}</div>`;
+          return `<div style="color:#6B7280;font-size:10px;padding:2px 0;">Keine Tore verzeichnet oder noch nicht angepfiffen.</div>`;
         }
         return items.map(it => {
           const nameHtml = it.hasNamedPlayer
@@ -463,19 +477,14 @@
         <div class="match-details-panel" onclick="event.stopPropagation()">
           <div style="display:flex;justify-content:space-between;align-items:center;">
             <span style="font-weight:900;color:#111827;">Spieldaten • ${matchObj.home} vs. ${matchObj.away}</span>
-            <a href="${DFB_DATACENTER_URL}" target="_blank" rel="noopener noreferrer" class="dfb-source-link">DFB-Daten ↗</a>
+            <a href="${reportUrl}" target="_blank" rel="noopener noreferrer" class="dfb-source-link">DFB-Spieltag ↗</a>
           </div>
           <div>
             <div class="detail-group-title">⚽ Tore (Torschütze & Minute)</div>
-            ${renderList(ev.goals, 'Keine Tore verzeichnet oder noch nicht angepfiffen.')}
-          </div>
-          <div>
-            <div class="detail-group-title">🟨 Gelbe Karten (Spieler & Minute)</div>
-            ${renderList(ev.yellowCards, 'Offizielle Karten- & Minutenangaben direkt im DFB-Spielbericht abrufbar.')}
-          </div>
-          <div>
-            <div class="detail-group-title">🟥 Rote / Gelb-Rote Karten (Spieler & Minute)</div>
-            ${renderList(ev.redCards, 'Offizielle Platzverweise & Minutenangaben direkt im DFB-Spielbericht abrufbar.')}
+            ${renderGoals(ev.goals)}
+            <div style="margin-top:6px;">
+              <a href="${reportUrl}" target="_blank" rel="noopener noreferrer" class="dfb-source-link">📱 Zum offiziellen Spielbericht im DFB Datencenter ↗</a>
+            </div>
           </div>
         </div>
       `;
