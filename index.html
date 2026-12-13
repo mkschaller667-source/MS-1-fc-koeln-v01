@@ -141,6 +141,58 @@
     .bottom-nav { position: fixed; bottom: 0; width: 100%; max-width: 480px; background: #FFF; border-top: 1px solid #E5E7EB; display: grid; grid-template-columns: repeat(5, 1fr); padding: 6px 4px; z-index: 30; box-shadow: 0 -2px 10px rgba(0,0,0,0.06); }
     .nav-item { background: none; border: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 4px 2px; border-radius: 10px; color: #6B7280; font-size: 10px; font-weight: 700; cursor: pointer; }
     .nav-item.active { color: #ED1C24; background: #FEF2F2; font-weight: 900; }
+
+    .match-details-panel {
+      margin-top: 8px;
+      background: #F9FAFB;
+      border: 1px solid #E5E7EB;
+      border-radius: 12px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 11px;
+    }
+    .detail-group-title {
+      font-size: 10px;
+      font-weight: 900;
+      text-transform: uppercase;
+      color: #374151;
+      letter-spacing: 0.03em;
+      margin-bottom: 3px;
+    }
+    .detail-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 4px 0;
+      border-bottom: 1px dashed #E5E7EB;
+    }
+    .detail-item:last-child { border-bottom: none; }
+    .player-tm-link {
+      color: #111827;
+      font-weight: 800;
+      text-decoration: none;
+      border-bottom: 1px dotted #ED1C24;
+    }
+    .player-tm-link:hover { color: #ED1C24; }
+    .min-badge {
+      background: #E5E7EB;
+      color: #111827;
+      border-radius: 6px;
+      padding: 2px 6px;
+      font-size: 10px;
+      font-weight: 800;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .dfb-source-link {
+      color: #ED1C24;
+      font-weight: 800;
+      text-decoration: none;
+      font-size: 10px;
+    }
   </style>
 </head>
 <body>
@@ -225,6 +277,7 @@
       tmSyncLabel: 'Quelle: Transfermarkt.de',
       lastSyncTime: '–',
       allApiMatches: [],
+      allPokalApiMatches: [],
       matches: [
         { md: 1, day: 'Sa.', date: '29.08.2026', time: '15:30', kickoffISO: '2026-08-29T15:30:00+02:00', home: '1. FC Köln', away: 'TSG Hoffenheim', hG: 3, aG: 2, status: 'FINISHED', stadium: 'RheinEnergieSTADION' },
         { md: 2, day: 'Fr.', date: '04.09.2026', time: '20:30', kickoffISO: '2026-09-04T20:30:00+02:00', home: 'VfB Stuttgart', away: '1. FC Köln', hG: 4, aG: 1, status: 'FINISHED', stadium: 'MHPArena' },
@@ -298,6 +351,136 @@
       }
     };
 
+    const DFB_DATACENTER_URL = 'https://datencenter.dfb.de/en/competitions/12/seasons/current/current_matchweek';
+    const DFB_SITE_URL = 'https://www.dfb.de/';
+    let expandedMatchKey = null;
+
+    function extractPurePlayerName(rawName) {
+      if (!rawName) return '';
+      let s = String(rawName)
+        .replace(/\(.*?\)/g, ' ')
+        .replace(/\[.*?\]/g, ' ')
+        .replace(/^(tor|torschütze|eigentor|elfmeter|foulelfmeter|handelfmeter|11m|et|gelb-rote karte|rote karte|gelbe karte)[:\s-]*/i, ' ')
+        .replace(/\b(elfmeter|foulelfmeter|handelfmeter|eigentor|11m|et|pen\.?|og)\b/gi, ' ')
+        .replace(/\b\d{1,3}(\+\d{1,2})?'?/g, ' ')
+        .replace(/\d+\s*:\s*\d+/g, ' ')
+        .replace(/[,;:|/•·]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (rawName.includes(',')) {
+        const parts = String(rawName).replace(/\(.*?\)/g, '').split(',').map(x => x.trim()).filter(Boolean);
+        if (parts.length === 2 && parts[0] && parts[1]) {
+          s = (parts[1] + ' ' + parts[0]).replace(/\s+/g, ' ').trim();
+        }
+      }
+      return s;
+    }
+
+    function extractLastNameOnly(rawName) {
+      const pureName = extractPurePlayerName(rawName);
+      if (!pureName) return '';
+      const particles = new Set(['van', 'von', 'der', 'den', 'de', 'del', 'della', 'di', 'da', 'dos', 'das', 'la', 'le', 'al', 'el', 'mc', 'mac', 'st', 'st.']);
+      const tokens = pureName.split(/\s+/).filter(Boolean);
+      if (tokens.length === 0) return '';
+      if (tokens.length === 1) return tokens[0];
+      let startIdx = tokens.length - 1;
+      while (startIdx > 0 && particles.has(tokens[startIdx - 1].toLowerCase())) {
+        startIdx--;
+      }
+      const surname = tokens.slice(startIdx).join(' ').trim();
+      return surname || tokens[tokens.length - 1];
+    }
+
+    function getPlayerTransfermarktUrl(playerName) {
+      const lastName = extractLastNameOnly(playerName);
+      if (!lastName) return 'https://www.transfermarkt.de/';
+      return 'https://www.transfermarkt.de/schnellsuche/ergebnis/schnellsuche?query=' + encodeURIComponent(lastName);
+    }
+
+    function toggleMatchDetails(key) {
+      expandedMatchKey = (expandedMatchKey === key) ? null : key;
+      render();
+    }
+
+    function extractMatchEvents(apiMatch, fallbackHome, fallbackAway, fallbackHG, fallbackAG) {
+      const goals = [];
+      const yellowCards = [];
+      const redCards = [];
+
+      if (apiMatch && Array.isArray(apiMatch.goals)) {
+        apiMatch.goals.forEach(g => {
+          const rawScorer = (g.goalGetterName || '').trim();
+          const pureScorer = extractPurePlayerName(rawScorer);
+          const minVal = (g.matchMinute !== null && g.matchMinute !== undefined && g.matchMinute !== '')
+            ? String(g.matchMinute) + "'"
+            : 'Minute offen';
+          const scoreTxt = (g.scoreTeam1 !== undefined && g.scoreTeam2 !== undefined)
+            ? ` (${g.scoreTeam1}:${g.scoreTeam2})`
+            : '';
+          goals.push({
+            player: pureScorer || rawScorer || 'Torschütze (DFB-Spielbericht)',
+            hasNamedPlayer: Boolean(pureScorer),
+            minute: minVal,
+            extra: (g.isPenalty ? 'Elfmeter' : (g.isOwnGoal ? 'Eigentor' : '')) + scoreTxt
+          });
+        });
+      } else if (typeof fallbackHG === 'number' && typeof fallbackAG === 'number' && (fallbackHG + fallbackAG) > 0) {
+        const total = fallbackHG + fallbackAG;
+        for (let i = 0; i < total; i++) {
+          goals.push({
+            player: 'Torschütze siehe DFB-Spielbericht',
+            hasNamedPlayer: false,
+            minute: 'Minute offen',
+            extra: ''
+          });
+        }
+      }
+
+      return { goals, yellowCards, redCards };
+    }
+
+    function renderMatchDetailPanel(matchObj, apiMatch) {
+      const ev = extractMatchEvents(apiMatch, matchObj.home, matchObj.away, matchObj.hG, matchObj.aG);
+      const renderList = (items, emptyText) => {
+        if (!items || items.length === 0) {
+          return `<div style="color:#6B7280;font-size:10px;padding:2px 0;">${emptyText}</div>`;
+        }
+        return items.map(it => {
+          const nameHtml = it.hasNamedPlayer
+            ? `<a href="${getPlayerTransfermarktUrl(it.player)}" target="_blank" rel="noopener noreferrer" class="player-tm-link">${it.player} ↗</a>`
+            : `<span style="color:#4B5563;font-weight:700;">${it.player}</span>`;
+          const extraHtml = it.extra ? `<span style="color:#6B7280;font-size:10px;margin-left:4px;">${it.extra}</span>` : '';
+          return `
+            <div class="detail-item">
+              <div>${nameHtml}${extraHtml}</div>
+              <span class="min-badge">${it.minute}</span>
+            </div>
+          `;
+        }).join('');
+      };
+
+      return `
+        <div class="match-details-panel" onclick="event.stopPropagation()">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span style="font-weight:900;color:#111827;">Spieldaten • ${matchObj.home} vs. ${matchObj.away}</span>
+            <a href="${DFB_DATACENTER_URL}" target="_blank" rel="noopener noreferrer" class="dfb-source-link">DFB-Daten ↗</a>
+          </div>
+          <div>
+            <div class="detail-group-title">⚽ Tore (Torschütze & Minute)</div>
+            ${renderList(ev.goals, 'Keine Tore verzeichnet oder noch nicht angepfiffen.')}
+          </div>
+          <div>
+            <div class="detail-group-title">🟨 Gelbe Karten (Spieler & Minute)</div>
+            ${renderList(ev.yellowCards, 'Offizielle Karten- & Minutenangaben direkt im DFB-Spielbericht abrufbar.')}
+          </div>
+          <div>
+            <div class="detail-group-title">🟥 Rote / Gelb-Rote Karten (Spieler & Minute)</div>
+            ${renderList(ev.redCards, 'Offizielle Platzverweise & Minutenangaben direkt im DFB-Spielbericht abrufbar.')}
+          </div>
+        </div>
+      `;
+    }
+
     function findClubMeta(teamName) {
       if (!teamName) return { id: null, mv: '–' };
       const lower = teamName.toLowerCase();
@@ -324,6 +507,7 @@
         if (s.tmSyncLabel) store.tmSyncLabel = s.tmSyncLabel;
         if (s.lastSyncTime) store.lastSyncTime = s.lastSyncTime;
         if (Array.isArray(s.allApiMatches) && s.allApiMatches.length) store.allApiMatches = s.allApiMatches;
+        if (Array.isArray(s.allPokalApiMatches) && s.allPokalApiMatches.length) store.allPokalApiMatches = s.allPokalApiMatches;
         if (Array.isArray(s.matches) && s.matches.length >= 34) store.matches = s.matches;
         if (Array.isArray(s.relegation) && s.relegation.length) store.relegation = s.relegation;
         if (Array.isArray(s.table) && s.table.length >= 18) store.table = s.table;
@@ -337,7 +521,7 @@
         window.localStorage.setItem(STORAGE_KEY, JSON.stringify({
           leagueCode: store.leagueCode, leagueName: store.leagueName, seasonYear: store.seasonYear,
           currentMd: store.currentMd, tmSyncLabel: store.tmSyncLabel, lastSyncTime: store.lastSyncTime,
-          allApiMatches: store.allApiMatches, matches: store.matches, relegation: store.relegation,
+          allApiMatches: store.allApiMatches, allPokalApiMatches: store.allPokalApiMatches, matches: store.matches, relegation: store.relegation,
           table: store.table, pokal: store.pokal
         }));
       } catch (_) {}
@@ -381,6 +565,7 @@
           const home = am.team1?.shortName || am.team1?.teamName || 'Heim';
           const away = am.team2?.shortName || am.team2?.teamName || 'Gast';
           return {
+            apiMatch: am,
             kickoffISO: am.matchDateTime,
             day: wd[dt.getDay()],
             date: dt.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' }),
@@ -616,7 +801,7 @@
         if (dfbR.status === 'fulfilled' && dfbR.value.ok) {
           const dm = await dfbR.value.json();
           if (Array.isArray(dm) && dm.length) {
-            updated = true; if (dm.some(isApiMatchLiveNow)) liveCnt++;
+            updated = true; store.allPokalApiMatches = dm; if (dm.some(isApiMatchLiveNow)) liveCnt++;
             dm.filter(m => isProMenFcTeam(m.team1?.teamName) || isProMenFcTeam(m.team2?.teamName)).forEach(pm => {
               const rn = (pm.group?.groupName || '').toLowerCase();
               const tgt = store.pokal.rounds.find(r => rn.includes(r.roundLabel.toLowerCase().split(' ')[0]));
@@ -701,11 +886,12 @@
         </div>
 
         <div class="md-game-list">
-          ${games.length > 0 ? games.map(g => {
+          ${games.length > 0 ? games.map((g, idx) => {
             const isLive = g.status === 'LIVE';
             const isFin = g.status === 'FINISHED';
+            const gKey = 'all-' + md + '-' + idx;
             return `
-              <div class="md-game-item ${g.isFc ? 'fc-game' : ''}">
+              <div class="md-game-item ${g.isFc ? 'fc-game' : ''}" style="cursor:pointer;" onclick="toggleMatchDetails('${gKey}')">
                 <div class="md-game-top">
                   <span>${g.day}, ${g.date} • ${g.time} Uhr</span>
                   <span class="badge ${isLive ? 'badge-live' : (isFin ? 'badge-gray' : 'badge-amber')}">${isLive ? 'LIVE' : (isFin ? 'Beendet' : 'Geplant')}</span>
@@ -717,6 +903,7 @@
                   </div>
                   <div class="team-name team-away ${isProMenFcTeam(g.away) ? 'fc-red' : ''}">${g.away}</div>
                 </div>
+                ${expandedMatchKey === gKey ? renderMatchDetailPanel(g, g.apiMatch) : ''}
               </div>
             `;
           }).join('') : `<div class="card"><div class="card-body" style="font-size:12px;color:#6B7280;">Für den ${md}. Spieltag liegen aktuell noch keine Spieldaten von OpenLigaDB vor.</div></div>`}
@@ -755,10 +942,10 @@
       const next = store.matches.find(x => x.status === 'UPCOMING');
       const pokal = [...store.pokal.rounds].reverse().find(r => r.status === 'FINISHED' || r.status === 'LIVE') || store.pokal.rounds[0];
       return `
-        <section class="card"><div class="card-header red"><span>${feat.modeLabel}</span><div style="display:flex;align-items:center;gap:6px;"><button type="button" class="btn-all-games on-red" onclick="openAllGamesForMd(${m.md})">Alle Spiele</button><span class="badge ${isLive ? 'badge-live' : 'badge-light'}">${isLive ? 'LIVE' : (isFin ? 'Abpfiff' : 'Heute')}</span></div></div><div class="card-body"><div class="score-row"><div class="team-name team-home ${isProMenFcTeam(m.home) ? 'fc-red' : ''}">${m.home}</div><div class="center-pill ${isFin || isLive ? '' : 'light-pill'}">${isFin || isLive ? `${m.hG} : ${m.aG}` : `${m.day} ${m.date.slice(0,5)}<br>${m.time} Uhr`}</div><div class="team-name team-away ${isProMenFcTeam(m.away) ? 'fc-red' : ''}">${m.away}</div></div><div class="card-meta"><span>${m.day}, ${m.date} • ${m.time} Uhr • ${m.stadium}</span><button class="card-link" onclick="setTab('ticker')">Ticker →</button></div></div></section>
+        <section class="card" style="cursor:pointer;" onclick="toggleMatchDetails('akt-${m.md}')"><div class="card-header red"><span>${feat.modeLabel}</span><div style="display:flex;align-items:center;gap:6px;" onclick="event.stopPropagation()"><button type="button" class="btn-all-games on-red" onclick="openAllGamesForMd(${m.md})">Alle Spiele</button><span class="badge ${isLive ? 'badge-live' : 'badge-light'}">${isLive ? 'LIVE' : (isFin ? 'Abpfiff' : 'Heute')}</span></div></div><div class="card-body"><div class="score-row"><div class="team-name team-home ${isProMenFcTeam(m.home) ? 'fc-red' : ''}">${m.home}</div><div class="center-pill ${isFin || isLive ? '' : 'light-pill'}">${isFin || isLive ? `${m.hG} : ${m.aG}` : `${m.day} ${m.date.slice(0,5)}<br>${m.time} Uhr`}</div><div class="team-name team-away ${isProMenFcTeam(m.away) ? 'fc-red' : ''}">${m.away}</div></div><div class="card-meta"><span>${m.day}, ${m.date} • ${m.time} Uhr • Spieldaten antippen</span><button type="button" class="card-link" onclick="event.stopPropagation();setTab('ticker')">Ticker →</button></div>${expandedMatchKey === 'akt-' + m.md ? renderMatchDetailPanel(m, (store.allApiMatches || []).find(x => (x.group?.groupOrderID || 0) === m.md && (isProMenFcTeam(x.team1?.teamName) || isProMenFcTeam(x.team2?.teamName)))) : ''}</div></section>
         <section class="card"><div class="card-header"><span>Tabellenposition • ${store.leagueName}</span><span class="badge badge-gray">Nach ${fcRow.sp}. Spieltag</span></div><div class="card-body"><div class="score-row fc-highlight"><div class="team-name team-home fc-red">1. FC Köln</div><div class="center-pill red-pill">${fcRow.pos}. Platz</div><div class="team-name team-away">${fcRow.pts} Punkte</div></div><div class="card-meta"><span>${fcRow.s}S ${fcRow.u}U ${fcRow.n}N • Tore ${fcRow.gf}:${fcRow.ga} • <a href="${TM_FC_URL}" target="_blank" rel="noopener noreferrer" style="color:#ED1C24;font-weight:700;text-decoration:none;">Kaderwert ${fcRow.mv} ↗</a></span><button class="card-link" onclick="setTab('tabelle')">Tabelle →</button></div></div></section>
         ${next ? `<section class="card"><div class="card-header"><span>Nächstes Spiel • ${next.md}. Spieltag</span><div style="display:flex;align-items:center;gap:6px;"><button type="button" class="btn-all-games" onclick="openAllGamesForMd(${next.md})">Alle Spiele</button><span class="badge badge-gray">${store.leagueName}</span></div></div><div class="card-body"><div class="score-row"><div class="team-name team-home ${isProMenFcTeam(next.home) ? 'fc-red' : ''}">${next.home}</div><div class="center-pill light-pill">${next.day} ${next.date.slice(0,5)}<br>${next.time} Uhr</div><div class="team-name team-away ${isProMenFcTeam(next.away) ? 'fc-red' : ''}">${next.away}</div></div><div class="card-meta"><span>${next.day}, ${next.date} • ${next.time} Uhr • ${next.stadium}</span><button class="card-link" onclick="setTab('spieltage')">Spieltage →</button></div></div></section>` : ''}
-        <section class="card"><div class="card-header"><span>Letztes DFB-Pokal-Spiel • ${pokal.roundLabel}</span><span class="badge badge-gray">${pokal.status === 'LIVE' ? 'LIVE' : 'Abpfiff'}</span></div><div class="card-body"><div class="score-row"><div class="team-name team-home ${isProMenFcTeam(pokal.home) ? 'fc-red' : ''}">${pokal.home}</div><div class="center-pill">${pokal.hG} : ${pokal.aG}</div><div class="team-name team-away ${isProMenFcTeam(pokal.away) ? 'fc-red' : ''}">${pokal.away}</div></div><div class="card-meta"><span>${pokal.day}, ${pokal.date} • ${pokal.note}</span><button class="card-link" onclick="setTab('pokal')">DFB-Pokal →</button></div></div></section>
+        <section class="card" style="cursor:pointer;" onclick="toggleMatchDetails('akt-pokal')"><div class="card-header"><span>Letztes DFB-Pokal-Spiel • ${pokal.roundLabel}</span><span class="badge ${pokal.status === 'LIVE' ? 'badge-live' : 'badge-gray'}">${pokal.status === 'LIVE' ? 'LIVE' : 'Abpfiff'}</span></div><div class="card-body"><div class="score-row"><div class="team-name team-home ${isProMenFcTeam(pokal.home) ? 'fc-red' : ''}">${pokal.home}</div><div class="center-pill">${pokal.hG} : ${pokal.aG}</div><div class="team-name team-away ${isProMenFcTeam(pokal.away) ? 'fc-red' : ''}">${pokal.away}</div></div><div class="card-meta"><span>${pokal.day}, ${pokal.date} • Spieldaten antippen</span><button type="button" class="card-link" onclick="event.stopPropagation();setTab('pokal')">DFB-Pokal →</button></div>${expandedMatchKey === 'akt-pokal' ? renderMatchDetailPanel(pokal, findPokalApiMatch(pokal)) : ''}</div></section>
         ${renderRelegationCard(true)}`;
     }
 
@@ -769,7 +956,11 @@
         <div style="display:flex;justify-content:space-between;align-items:center;"><h2 style="font-size:15px;font-weight:900;">${store.leagueName} • Alle 34 Spieltage</h2><span style="font-size:11px;color:#6B7280;font-weight:700;">1. Herren</span></div>
         <div class="filter-bar"><button class="filter-btn ${scheduleFilter==='alle'?'active':''}" onclick="scheduleFilter='alle';render()">Alle (34)</button><button class="filter-btn ${scheduleFilter==='gespielt'?'active':''}" onclick="scheduleFilter='gespielt';render()">Gespielt (${store.currentMd})</button><button class="filter-btn ${scheduleFilter==='kommend'?'active':''}" onclick="scheduleFilter='kommend';render()">Kommend (${Math.max(0, 34 - store.currentMd)})</button></div>
         ${fcRel ? renderRelegationCard(false) : ''}
-        ${list.map(m => `<div class="card" style="cursor:pointer;" onclick="showTableForMd(${Math.min(m.md, store.currentMd)})"><div class="card-header ${m.status === 'LIVE' ? 'red' : ''}"><span>${m.md}. Spieltag • ${m.day}, ${m.date} • ${m.time} Uhr</span><div style="display:flex;align-items:center;gap:6px;" onclick="event.stopPropagation()"><button type="button" class="btn-all-games ${m.status === 'LIVE' ? 'on-red' : ''}" onclick="openAllGamesForMd(${m.md})">Alle Spiele</button><span class="card-link" style="color:${m.status === 'LIVE' ? '#FFF' : '#ED1C24'};" onclick="showTableForMd(${Math.min(m.md, store.currentMd)})">Tabelle →</span></div></div><div class="card-body"><div class="score-row"><div class="team-name team-home ${isProMenFcTeam(m.home) ? 'fc-red' : ''}">${m.home}</div><div class="center-pill ${m.status === 'FINISHED' || m.status === 'LIVE' ? '' : 'light-pill'}">${m.status === 'FINISHED' || m.status === 'LIVE' ? `${m.hG} : ${m.aG}` : `${m.day} ${m.date.slice(0,5)}<br>${m.time} Uhr`}</div><div class="team-name team-away ${isProMenFcTeam(m.away) ? 'fc-red' : ''}">${m.away}</div></div></div></div>`).join('')}
+        ${list.map(m => {
+          const dKey = 'st-' + m.md;
+          const apiM = (store.allApiMatches || []).find(x => (x.group?.groupOrderID || 0) === m.md && (isProMenFcTeam(x.team1?.teamName) || isProMenFcTeam(x.team2?.teamName)));
+          return `<div class="card" style="cursor:pointer;" onclick="toggleMatchDetails('${dKey}')"><div class="card-header ${m.status === 'LIVE' ? 'red' : ''}"><span style="cursor:pointer;" onclick="event.stopPropagation();showTableForMd(${Math.min(m.md, store.currentMd)})">${m.md}. Spieltag • ${m.day}, ${m.date} • ${m.time} Uhr</span><div style="display:flex;align-items:center;gap:6px;" onclick="event.stopPropagation()"><button type="button" class="btn-all-games ${m.status === 'LIVE' ? 'on-red' : ''}" onclick="openAllGamesForMd(${m.md})">Alle Spiele</button><span class="card-link" style="color:${m.status === 'LIVE' ? '#FFF' : '#ED1C24'};" onclick="showTableForMd(${Math.min(m.md, store.currentMd)})">Tabelle →</span></div></div><div class="card-body"><div class="score-row"><div class="team-name team-home ${isProMenFcTeam(m.home) ? 'fc-red' : ''}">${m.home}</div><div class="center-pill ${m.status === 'FINISHED' || m.status === 'LIVE' ? '' : 'light-pill'}">${m.status === 'FINISHED' || m.status === 'LIVE' ? `${m.hG} : ${m.aG}` : `${m.day} ${m.date.slice(0,5)}<br>${m.time} Uhr`}</div><div class="team-name team-away ${isProMenFcTeam(m.away) ? 'fc-red' : ''}">${m.away}</div></div>${expandedMatchKey === dKey ? renderMatchDetailPanel(m, apiM) : ''}</div></div>`;
+        }).join('')}
         ${!fcRel ? renderRelegationCard(false) : ''}`;
     }
 
@@ -784,11 +975,26 @@
         <div style="background:#FFF;border:1px solid #E5E7EB;border-radius:12px;padding:9px 12px;display:flex;align-items:center;justify-content:space-between;font-size:11px;color:#4B5563;"><span>📊 <strong>${store.tmSyncLabel}</strong></span><a href="${TM_LEAGUE_URL}" target="_blank" rel="noopener noreferrer" style="color:#ED1C24;font-weight:800;text-decoration:none;">Bundesliga-Marktwerte (TM.de) ↗</a></div>`;
     }
 
+    function findPokalApiMatch(roundObj) {
+      if (!roundObj || !Array.isArray(store.allPokalApiMatches)) return null;
+      const lbl = (roundObj.roundLabel || '').toLowerCase().split(' ')[0];
+      return store.allPokalApiMatches.find(pm => {
+        const isFc = isProMenFcTeam(pm.team1?.teamName) || isProMenFcTeam(pm.team2?.teamName);
+        if (!isFc) return false;
+        const rn = (pm.group?.groupName || '').toLowerCase();
+        return lbl && rn.includes(lbl);
+      }) || null;
+    }
+
     function renderPokal() {
       const sLbl = `${store.seasonYear}/${String((store.seasonYear + 1) % 100).padStart(2, '0')}`;
       return `
         <section class="card"><div class="card-header red"><span>DFB-Pokal ${sLbl} • 1. Herren</span><span class="badge badge-light">${store.pokal.statusText}</span></div><div class="card-body"><a href="https://geissblog.koeln/" target="_blank" rel="noopener noreferrer" style="display:block;text-align:center;background:#111827;color:#FFF;text-decoration:none;padding:10px;border-radius:10px;font-size:12px;font-weight:800;">📢 Zum DFB-Pokal-Liveticker (GEISSBLOG.KOELN) ↗</a></div></section>
-        ${store.pokal.rounds.map(r => `<section class="card" style="opacity:${r.status === 'OUT' ? '0.62' : '1'};"><div class="card-header"><span>${r.roundLabel} • ${r.day}, ${r.date} • ${r.time} Uhr</span><span class="badge badge-gray">${r.status === 'FINISHED' ? 'Beendet' : (r.status === 'LIVE' ? 'LIVE' : 'Ohne FC')}</span></div><div class="card-body"><div class="score-row"><div class="team-name team-home ${isProMenFcTeam(r.home) ? 'fc-red' : ''}">${r.home}</div><div class="center-pill ${r.hG !== null ? '' : 'light-pill'}">${r.hG !== null ? `${r.hG} : ${r.aG}` : '— : —'}</div><div class="team-name team-away ${isProMenFcTeam(r.away) ? 'fc-red' : ''}">${r.away}</div></div><div class="card-meta"><span>${r.note}</span>${r.status !== 'OUT' ? `<a href="https://www.kicker.de/dfb-pokal/spieltag" target="_blank" rel="noopener noreferrer" class="card-link" style="text-decoration:none;">Spielbericht ↗</a>` : ''}</div></div></section>`).join('')}`;
+        ${store.pokal.rounds.map((r, idx) => {
+          const pKey = 'pokal-' + idx;
+          const clickable = r.status !== 'OUT';
+          return `<section class="card" style="opacity:${clickable ? '1' : '0.62'};cursor:${clickable ? 'pointer' : 'default'};" ${clickable ? `onclick="toggleMatchDetails('${pKey}')"` : ''}><div class="card-header ${r.status === 'LIVE' ? 'red' : ''}"><span>${r.roundLabel} • ${r.day}, ${r.date} • ${r.time} Uhr</span><span class="badge ${r.status === 'LIVE' ? 'badge-live' : 'badge-gray'}">${r.status === 'FINISHED' ? 'Beendet' : (r.status === 'LIVE' ? 'LIVE' : 'Ohne FC')}</span></div><div class="card-body"><div class="score-row"><div class="team-name team-home ${isProMenFcTeam(r.home) ? 'fc-red' : ''}">${r.home}</div><div class="center-pill ${r.hG !== null ? '' : 'light-pill'}">${r.hG !== null ? `${r.hG} : ${r.aG}` : '— : —'}</div><div class="team-name team-away ${isProMenFcTeam(r.away) ? 'fc-red' : ''}">${r.away}</div></div><div class="card-meta"><span>${r.note}${clickable ? ' • Spieldaten antippen' : ''}</span>${clickable ? `<a href="${DFB_DATACENTER_URL}" target="_blank" rel="noopener noreferrer" class="card-link" style="text-decoration:none;" onclick="event.stopPropagation()">DFB-Bericht ↗</a>` : ''}</div>${clickable && expandedMatchKey === pKey ? renderMatchDetailPanel(r, findPokalApiMatch(r)) : ''}</div></section>`;
+        }).join('')}`;
     }
 
     function renderTicker() {
